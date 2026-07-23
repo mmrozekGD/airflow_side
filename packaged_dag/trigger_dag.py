@@ -1,15 +1,18 @@
+import os
 import pprint
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from airflow.hooks.base import BaseHook
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
 from airflow.providers.standard.sensors.filesystem import FileSensor
 from airflow.sdk import dag, task, task_group
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
 
-DAGS_DIR = Path(__file__).resolve().parent
-AIRFLOW_HOME = DAGS_DIR.parent
+AIRFLOW_HOME = Path(os.environ.get("AIRFLOW_HOME", "/opt/airflow"))
 DATA_DIR = AIRFLOW_HOME / "data"
 
 FILE_NAME = "run.txt"
@@ -26,6 +29,7 @@ def trigger_dag():
         filepath=templated_path,
         poke_interval=10,
         deferrable=True,
+        timeout=timedelta(minutes=2),
     )
     trigger_other_dag = TriggerDagRunOperator(
         task_id="trigger_other_dag",
@@ -77,7 +81,22 @@ def trigger_dag():
             >> create_timestamp_file
         )
 
-    file_sensor >> trigger_other_dag >> cleanup_tg()
+    @task(task_id="send_to_slack")
+    def send_to_slack_task(conn_id):
+        conn = BaseHook.get_connection(conn_id)
+        extra_data = conn.extra_dejson
+        slack_token = extra_data.get("token")
+        client = WebClient(token=slack_token)
+
+        try:
+            client.chat_postMessage(
+                channel="C0BK4J5MB0B", text="Hello from your app! :tada:"
+            )
+        except SlackApiError as e:
+            print(e)
+            assert e.response["error"]
+
+    file_sensor >> trigger_other_dag >> cleanup_tg() >> send_to_slack_task("slack_conn")
 
 
 trigger_dag()

@@ -80,3 +80,6 @@ wheels/
 .ipynb_checkpoints
 
 data/*
+dags/packaged_dag.zip
+packaged_dag/*
+!packaged_dag/trigger_dag.py
