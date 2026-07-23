@@ -1,6 +1,6 @@
 # Airflow Docker
 
-Local Apache Airflow 3.3 development environment using Docker Compose (CeleryExecutor, PostgreSQL, Redis).
+Local Apache Airflow 3.3 development environment using Docker Compose (CeleryExecutor, PostgreSQL, Redis, HashiCorp Vault).
 
 The project includes:
 
@@ -8,6 +8,7 @@ The project includes:
 - `dags/packaged_dag.zip` — bundles `trigger_dag` with vendored Python dependencies (not stored in git; build locally)
 - `packaged_dag/trigger_dag.py` — source for the packaged DAG (Slack integration, file sensor, cross-DAG triggers)
 - `plugins/operators/postgre_sql_count_rows.py` — custom operator used by the jobs DAGs
+- HashiCorp Vault — secrets backend for Airflow variables and connections (Slack token is read from Vault, not stored in the Airflow UI)
 
 ## Prerequisites
 
@@ -32,6 +33,8 @@ Create a `.env` file in the project root:
 cat > .env <<'EOF'
 AIRFLOW_UID=501
 FERNET_KEY=<generate-a-fernet-key>
+VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO
+_PIP_ADDITIONAL_REQUIREMENTS=apache-airflow-providers-hashicorp
 EOF
 ```
 
@@ -44,6 +47,13 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 ```
 
 Paste the output as `FERNET_KEY` in `.env`.
+
+| Variable | Purpose |
+|----------|---------|
+| `AIRFLOW_UID` | File ownership for mounted volumes |
+| `FERNET_KEY` | Encrypts Airflow connections/variables stored in the metadata DB |
+| `VAULT_TOKEN` | Authenticates Airflow with Vault (must match `VAULT_DEV_ROOT_TOKEN_ID` in `docker-compose.yaml`) |
+| `_PIP_ADDITIONAL_REQUIREMENTS` | Installs the HashiCorp provider so Airflow can use Vault as a secrets backend |
 
 ### 3. Build the packaged DAG zip
 
@@ -59,38 +69,83 @@ Wait until all services are healthy. The web UI is available at:
 
 - **Airflow UI:** http://localhost:8080
 - **Adminer (DB browser):** http://localhost:8081
+- **HashiCorp Vault:** http://localhost:8200
 
 Default login: `airflow` / `airflow`
 
-### 5. Configure Airflow connections
+### 5. Set up HashiCorp Vault
 
-In the Airflow UI go to **Admin → Connections** and add:
+Airflow is configured to use Vault as its secrets backend. `trigger_dag` reads the Slack bot token via `Variable.get("slack_token")`, which is resolved from Vault — not from an Airflow connection or the UI.
 
-#### `postgres_conn`
+Relevant settings in `docker-compose.yaml`:
 
-Used by `dag_1`, `dag_2`, and `dag_3`.
+```yaml
+AIRFLOW__SECRETS__BACKEND: airflow.providers.hashicorp.secrets.vault.VaultBackend
+AIRFLOW__SECRETS__BACKEND_KWARGS: '{"url":"http://vault:8200","token":"${VAULT_TOKEN}","variables_path":"variables","mount_point":"airflow","connections_path":"connections"}'
+```
 
-| Field    | Value     |
-|----------|-----------|
-| Conn Id  | `postgres_conn` |
-| Conn Type| `postgres` |
-| Host     | `postgres` |
-| Schema   | `airflow` |
-| Login    | `airflow` |
-| Password | `airflow` |
-| Port     | `5432` |
+This maps Airflow variables to `airflow/variables/<name>` and connections to `airflow/connections/<conn_id>` in Vault.
 
-#### `slack_conn`
+#### 5a. Enable the KV secrets engine
 
-Used by `trigger_dag` (inside the packaged zip).
+Vault runs in **dev mode** (in-memory, not for production). After the first start, enable a dedicated KV v2 mount at path `airflow`:
 
-| Field    | Value     |
-|----------|-----------|
-| Conn Id  | `slack_conn` |
-| Conn Type| `slack` (or `http`) |
-| Extra    | `{"token": "xoxb-your-slack-bot-token"}` |
+```bash
+docker compose exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO \
+  vault vault secrets enable -path=airflow -version=2 kv
+```
 
-Replace the token with a valid Slack bot token. The DAG posts to a hard-coded channel id in `packaged_dag/trigger_dag.py`.
+If you have the Vault CLI installed locally instead, the same commands work with `VAULT_ADDR=http://127.0.0.1:8200`.
+
+#### 5b. Store the Slack token
+
+`trigger_dag` calls `Variable.get("slack_token")`. Store it in Vault with the key **`value`** (required by the Airflow Vault backend):
+
+```bash
+docker compose exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO \
+  vault vault kv put airflow/variables/slack_token value="xoxb-your-slack-bot-token"
+```
+
+Replace the token with a valid Slack bot token with `chat:write` scope. The DAG posts to a hard-coded channel id in `packaged_dag/trigger_dag.py`.
+
+Verify the secret was stored:
+
+```bash
+docker compose exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO \
+  vault vault kv get airflow/variables/slack_token
+```
+
+#### 5c. (Optional) Store connections in Vault
+
+Connections can also live in Vault instead of the Airflow UI. For example, `postgres_conn` used by the jobs DAGs:
+
+```bash
+docker compose exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO \
+  vault vault kv put airflow/connections/postgres_conn \
+    conn_uri="postgresql://airflow:airflow@postgres:5432/airflow"
+```
+
+Alternatively, create `postgres_conn` in the Airflow UI under **Admin → Connections**:
+
+| Field     | Value           |
+|-----------|-----------------|
+| Conn Id   | `postgres_conn` |
+| Conn Type | `postgres`      |
+| Host      | `postgres`      |
+| Schema    | `airflow`       |
+| Login     | `airflow`       |
+| Password  | `airflow`       |
+| Port      | `5432`          |
+
+> **Note:** Vault dev mode stores secrets in memory. They are lost when the `vault` container is recreated (`docker compose down` + `up`). Re-run steps 5a and 5b after a full restart.
 
 ### 6. (Optional) Configure Airflow variables
 
@@ -114,7 +169,7 @@ To override the directory, create an Airflow variable:
 
 **What happens:**
 
-- `trigger_dag` detects `run.txt`, triggers `dag_1`, waits for it to finish, cleans up the file, and sends a Slack message.
+- `trigger_dag` detects `run.txt`, triggers `dag_1`, waits for it to finish, cleans up the file, and sends a Slack message using the token from Vault.
 - `dag_1` / `dag_2` / `dag_3` create PostgreSQL tables (if missing), insert a row, count rows, and push an XCom message.
 
 ## Building `packaged_dag.zip`
@@ -175,9 +230,19 @@ Airflow extracts and imports DAG files from the zip; bundled libraries are avail
 ├── data/                    # shared volume for trigger files (gitignored)
 ├── config/                  # airflow.cfg (created on first run)
 ├── logs/                    # task logs (gitignored)
-├── docker-compose.yaml
+├── docker-compose.yaml      # Airflow stack + Vault dev server
 ├── .env                     # local secrets and UID (gitignored)
 └── pyproject.toml           # ruff lint/format config
+```
+
+### Secrets flow
+
+```
+trigger_dag  →  Variable.get("slack_token")
+                      ↓
+              Airflow VaultBackend
+                      ↓
+              Vault: airflow/variables/slack_token  (key: value)
 ```
 
 ## Useful commands
@@ -197,6 +262,15 @@ docker compose logs -f airflow-scheduler
 
 # Run Airflow CLI (debug profile)
 docker compose --profile debug run --rm airflow-cli dags list
+
+# Open a Vault shell inside the container
+docker compose exec vault sh
+
+# Read a secret from Vault
+docker compose exec \
+  -e VAULT_ADDR=http://127.0.0.1:8200 \
+  -e VAULT_TOKEN=ZyrP7NtNw0hbLUqu7N3IlTdO \
+  vault vault kv get airflow/variables/slack_token
 ```
 
 ## Development
@@ -217,4 +291,7 @@ pre-commit run --all-files
 | Permission errors in `logs/` or `dags/` | Set `AIRFLOW_UID=$(id -u)` in `.env`, then `docker compose down && docker compose up -d` |
 | `postgres_conn` failures | Verify the connection host is `postgres` (Docker service name), not `localhost` |
 | File sensor never triggers | Ensure `data/run.txt` exists on the host and the path matches the Airflow variable (default: `/opt/airflow/data/run.txt`) |
-| Slack task fails | Check `slack_conn` extra JSON contains a valid bot token with `chat:write` scope |
+| `Variable slack_token does not exist` | Enable the `airflow` KV mount and store the secret (see [step 5](#5-set-up-hashicorp-vault)) |
+| Slack task fails | Verify `airflow/variables/slack_token` in Vault has a valid token under the `value` key |
+| Vault secrets gone after restart | Dev-mode Vault is in-memory; re-run the `vault secrets enable` and `vault kv put` commands |
+| Airflow cannot reach Vault | Confirm `VAULT_TOKEN` in `.env` matches `VAULT_DEV_ROOT_TOKEN_ID` in `docker-compose.yaml` |

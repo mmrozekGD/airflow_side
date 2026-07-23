@@ -3,7 +3,7 @@ import pprint
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from airflow.hooks.base import BaseHook
+from airflow.models import Variable
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
@@ -82,10 +82,8 @@ def trigger_dag():
         )
 
     @task(task_id="send_to_slack")
-    def send_to_slack_task(conn_id):
-        conn = BaseHook.get_connection(conn_id)
-        extra_data = conn.extra_dejson
-        slack_token = extra_data.get("token")
+    def send_to_slack_task():
+        slack_token = Variable.get("slack_token")
         client = WebClient(token=slack_token)
 
         try:
@@ -96,7 +94,7 @@ def trigger_dag():
             print(e)
             assert e.response["error"]
 
-    file_sensor >> trigger_other_dag >> cleanup_tg() >> send_to_slack_task("slack_conn")
+    file_sensor >> trigger_other_dag >> cleanup_tg() >> send_to_slack_task()
 
 
 trigger_dag()
