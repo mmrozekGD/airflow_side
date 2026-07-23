@@ -1,15 +1,13 @@
-from datetime import datetime, timedelta
-from airflow.sdk import dag, task
-from airflow.sdk import DAG
-from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.providers.standard.operators.python import BranchPythonOperator
-from airflow.providers.standard.operators.bash import BashOperator
-from airflow.providers.postgres.hooks.postgres import PostgresHook
-from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
-from operators.postgre_sql_count_rows import PostgreSQLCountRowsOperator
-import uuid
+from datetime import datetime
 
-SQL_TO_CHECK_EXISTS = """SELECT * FROM information_schema.tables 
+from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator
+from airflow.sdk import DAG, task
+from operators.postgre_sql_count_rows import PostgreSQLCountRowsOperator
+
+SQL_TO_CHECK_EXISTS = """SELECT * FROM information_schema.tables
                         WHERE table_schema = %s
                         AND table_name = %s;"""
 
@@ -62,8 +60,6 @@ for item in config:
             print(f"{dag_id} start processing tables in database: {database}")
 
         def check_table_exist_task(sql_to_check_table_exist, table_name):
-            # logic for checking the table
-            check = True
             pg_hook = PostgresHook(postgres_conn_id="postgres_conn")
             query = pg_hook.get_first(
                 sql_to_check_table_exist, parameters=("public", table_name)

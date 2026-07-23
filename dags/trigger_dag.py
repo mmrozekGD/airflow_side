@@ -1,11 +1,12 @@
-from airflow.sdk import Variable, dag, task, task_group
-from datetime import datetime, timedelta
-from airflow.providers.standard.sensors.filesystem import FileSensor
-from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.providers.standard.operators.bash import BashOperator
-from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
-from pathlib import Path
 import pprint
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
+from airflow.providers.standard.sensors.filesystem import FileSensor
+from airflow.sdk import dag, task, task_group
 
 DAGS_DIR = Path(__file__).resolve().parent
 AIRFLOW_HOME = DAGS_DIR.parent
@@ -18,7 +19,6 @@ EXTERNAL_DAG_ID = "dag_1"
 
 @dag(dag_id="trigger_dag", schedule=None, start_date=datetime(2026, 6, 14))
 def trigger_dag():
-
     templated_path = f"{{{{ var.value.get('run_rel_docker_path_variable', '{DEFAULT_PATH}') }}}}/{FILE_NAME}"
 
     file_sensor = FileSensor(
@@ -49,7 +49,6 @@ def trigger_dag():
 
         @task(task_id="print_result_from_other_dag")
         def print_result_from_other_dag(ti=None, **context):
-
             # get id of "child" dagRun from own xCOM(entry made while triggering "child" DAG)
             triggered_run_id = ti.xcom_pull(
                 task_ids="trigger_other_dag", key="trigger_run_id"
