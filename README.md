@@ -5,7 +5,8 @@ Local Apache Airflow 3.3 environment with Docker Compose (CeleryExecutor, Postgr
 ## Prerequisites
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine + Compose v2)
-- Python 3 with `pip`
+- Python 3 (only used locally to build `packaged_dag.zip`; Airflow itself runs in Docker)
+- A [Slack app](https://api.slack.com/apps) with a bot token (`xoxb-...`) — needed for `trigger_dag` to send messages (requires `chat:write` scope)
 
 ## Setup
 
@@ -21,11 +22,10 @@ cd airflow-docker
 Generate a Fernet key:
 
 ```bash
-python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+python3 -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
 ```
 
 Create `.env` in the project root:
-#I'm aware it's stupid to put such instructions in README but it's nothing important.
 
 ```
 AIRFLOW_UID=501
@@ -40,10 +40,23 @@ Set `AIRFLOW_UID` to the output of `id -u` on macOS/Linux, or `50000` on Windows
 
 This file is not in git. It bundles `trigger_dag` with the `slack_sdk` library.
 
+Create a local venv so `pip` is always available (`.venv` is gitignored):
+
 ```bash
-pip install slack_sdk==3.43.0 --target packaged_dag --upgrade
+python3 -m venv .venv
+.venv/bin/pip install slack_sdk==3.43.0 --target packaged_dag --upgrade
 cd packaged_dag && zip -r ../dags/packaged_dag.zip . && cd ..
 ```
+
+On Windows, use `.venv\Scripts\pip` instead of `.venv/bin/pip`.
+
+Verify the zip contains `slack_sdk` (not just `trigger_dag.py`):
+
+```bash
+unzip -l dags/packaged_dag.zip | grep slack_sdk
+```
+
+If that grep prints nothing, the `pip install` step failed — fix it before continuing.
 
 ### 4. Start the stack
 
@@ -53,8 +66,6 @@ docker compose up -d
 
 The first start can take a few minutes while Airflow installs the HashiCorp provider.
 
-Open http://localhost:8080 and log in with `airflow` / `airflow`.
-
 Check that services are up:
 
 ```bash
@@ -63,7 +74,7 @@ docker compose ps
 
 ### 5. Configure Vault (Slack token)
 
-`trigger_dag` reads the Slack token from Vault via `Variable.get("slack_token")`.
+`trigger_dag` reads the Slack token via `Variable.get("slack_token")`. With the Vault secrets backend enabled, Airflow checks Vault first, then falls back to the UI database — but the Slack token should live in Vault.
 
 Vault runs in dev mode — secrets are lost when the Vault container is recreated. Repeat this step after `docker compose down`.
 
@@ -80,11 +91,15 @@ docker compose exec -e VAULT_ADDR -e VAULT_TOKEN vault \
 
 Replace `xoxb-your-slack-bot-token` with a real Slack bot token.
 
-### 6. Add the Postgres connection in Airflow
+### 6. Configure Airflow (connection and variable)
 
-The jobs DAGs (`dag_1`, `dag_2`, `dag_3`) use a connection stored in Airflow, not in Vault.
+Open the Airflow UI at http://localhost:8080 and log in with `airflow` / `airflow`.
 
-In the UI go to **Admin → Connections → Add** and create:
+#### Postgres connection
+
+The jobs DAGs (`dag_1`, `dag_2`, `dag_3`) use a connection stored in the UI, not in Vault.
+
+Go to **Admin → Connections → Add** and create:
 
 | Field     | Value           |
 |-----------|-----------------|
@@ -96,10 +111,21 @@ In the UI go to **Admin → Connections → Add** and create:
 | Password  | `airflow`       |
 | Port      | `5432`          |
 
+#### Trigger file path variable
+
+`trigger_dag` watches for `run.txt` in a directory configured by this variable. Set it in the UI under **Admin → Variables → Add**:
+
+| Field | Value |
+|-------|-------|
+| Key   | `run_rel_docker_path_variable` |
+| Val   | `/opt/airflow/data` |
+
+Use the directory path only (not `run.txt`) — the DAG appends the filename itself. Without this variable, the file sensor looks in the wrong place.
+
 ### 7. Run the DAGs
 
 1. In the Airflow UI, unpause `trigger_dag`, `dag_1`, `dag_2`, and `dag_3`.
-2. Create the trigger file:
+2. Create the trigger file (maps to `/opt/airflow/data/run.txt` in the container when the variable above is set):
 
    ```bash
    touch data/run.txt
@@ -122,8 +148,9 @@ After a full restart, repeat step 5 to reload the Slack token in Vault.
 
 | Problem | What to do |
 |---------|------------|
-| `trigger_dag` missing in the UI | Rebuild `packaged_dag.zip` (step 3) |
+| `trigger_dag` missing in the UI | Rebuild `packaged_dag.zip` (step 3); confirm zip contains `slack_sdk` |
 | `Variable slack_token does not exist` | Run Vault setup (step 5) |
 | `postgres_conn` errors | Create the connection in the Airflow UI (step 6); host must be `postgres`, not `localhost` |
 | Permission errors in `logs/` or `dags/` | Set `AIRFLOW_UID=$(id -u)` in `.env`, then `docker compose down && docker compose up -d` |
+| File sensor never triggers | Set `run_rel_docker_path_variable` to `/opt/airflow/data` in the UI (step 6) and run `touch data/run.txt` |
 | Vault secrets gone after restart | Dev-mode Vault is in-memory — re-run step 5 |

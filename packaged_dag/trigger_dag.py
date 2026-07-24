@@ -16,13 +16,13 @@ AIRFLOW_HOME = Path(os.environ.get("AIRFLOW_HOME", "/opt/airflow"))
 DATA_DIR = AIRFLOW_HOME / "data"
 
 FILE_NAME = "run.txt"
-DEFAULT_PATH = f"{DATA_DIR}/{FILE_NAME}"
+DEFAULT_DIR = DATA_DIR
 EXTERNAL_DAG_ID = "dag_1"
 
 
 @dag(dag_id="trigger_dag", schedule=None, start_date=datetime(2026, 6, 14))
 def trigger_dag():
-    templated_path = f"{{{{ var.value.get('run_rel_docker_path_variable', '{DEFAULT_PATH}') }}}}/{FILE_NAME}"
+    templated_path = f"{{{{ var.value.get('run_rel_docker_path_variable', '{DEFAULT_DIR}') }}}}/{FILE_NAME}"
 
     file_sensor = FileSensor(
         task_id="wait_for_run_file",
